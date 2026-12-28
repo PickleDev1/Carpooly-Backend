@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
-	"net/http/httputil"
 	"strconv"
 	"time"
 
@@ -41,14 +40,6 @@ func (h *UserHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 func (h *UserHandler) GetProfile(w http.ResponseWriter, r *http.Request) {
 	log.Printf("Starting get profile handler")
 	ctx := r.Context()
-
-	// Log request headers
-	headers := make(map[string]string)
-	for k, v := range r.Header {
-		headers[k] = v[0]
-	}
-	headersJSON, _ := json.Marshal(headers)
-	log.Printf("{\"severity\":\"DEBUG\",\"message\":\"GetProfile request headers\",\"headers\":%s}", string(headersJSON))
 
 	claims, ok := clerk.SessionClaimsFromContext(ctx)
 	if !ok {
@@ -89,22 +80,6 @@ func (h *UserHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 		log.Printf("{\"severity\":\"ERROR\",\"message\":\"Unauthorized: No Clerk claims in context\"}")
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
-	}
-
-	// Log request headers
-	headers := make(map[string]string)
-	for k, v := range r.Header {
-		headers[k] = v[0]
-	}
-	headersJSON, _ := json.Marshal(headers)
-	log.Printf("{\"severity\":\"DEBUG\",\"message\":\"UpdateProfile request headers\",\"headers\":%s}", string(headersJSON))
-
-	// Log raw request body
-	bodyBytes, err := httputil.DumpRequest(r, true)
-	if err != nil {
-		log.Printf("{\"severity\":\"ERROR\",\"message\":\"Failed to dump request: %v\"}", err)
-	} else {
-		log.Printf("{\"severity\":\"DEBUG\",\"message\":\"Raw UpdateProfile request\",\"body\":%q}", string(bodyBytes))
 	}
 
 	var update models.UpdateUserProfile
@@ -202,7 +177,6 @@ func (h *UserHandler) AuthenticateUser(w http.ResponseWriter, r *http.Request) {
 func (h *UserHandler) CreateProfile(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	claims, ok := clerk.SessionClaimsFromContext(ctx)
-	log.Printf("Received CreateProfile request with headers: %v", r.Header)
 	if !ok {
 		log.Printf("No clerk claims found in context")
 		//http.Error(w, "Unauthorized - No claims found", http.StatusUnauthorized)
@@ -243,20 +217,11 @@ func (h *UserHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 	// Log the incoming request method and URL
 	log.Printf("{\"severity\":\"INFO\",\"message\":\"Received CreateUser request\",\"method\":\"%s\",\"url\":\"%s\"}", r.Method, r.URL.String())
 
-	// Log all request headers
-	headers := make(map[string]string)
-	for k, v := range r.Header {
-		headers[k] = v[0]
-	}
-	headersJSON, _ := json.Marshal(headers)
-	log.Printf("{\"severity\":\"DEBUG\",\"message\":\"Request headers\",\"headers\":%s}", string(headersJSON))
-
-	// Log the raw request body
-	bodyBytes, err := httputil.DumpRequest(r, true)
-	if err != nil {
-		log.Printf("{\"severity\":\"ERROR\",\"message\":\"Failed to dump request: %v\"}", err)
-	} else {
-		log.Printf("{\"severity\":\"DEBUG\",\"message\":\"Raw request\",\"body\":%q}", string(bodyBytes))
+	// The account being created is always the caller's own
+	clerkID, ok := middleware.GetClerkIDFromContext(r.Context())
+	if !ok || clerkID == "" {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
 	}
 
 	ctx := r.Context()
@@ -278,7 +243,7 @@ func (h *UserHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		DisplayName: sql.NullString{String: user.DisplayName, Valid: user.DisplayName != ""},
 		City:        sql.NullString{String: user.City, Valid: user.City != ""},
 		State:       sql.NullString{String: user.State, Valid: user.State != ""},
-		ClerkID:     user.ClerkID,
+		ClerkID:     clerkID,
 	}
 
 	if err := h.userRepo.CreateUser(ctx, newUser); err != nil {
@@ -380,14 +345,6 @@ func (h *UserHandler) GetUserByID(w http.ResponseWriter, r *http.Request) {
 
 func (h *UserHandler) GetUserActivities(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-
-	// Log request headers
-	headers := make(map[string]string)
-	for k, v := range r.Header {
-		headers[k] = v[0]
-	}
-	headersJSON, _ := json.Marshal(headers)
-	log.Printf("{\"severity\":\"DEBUG\",\"message\":\"GetUserActivities request headers\",\"headers\":%s}", string(headersJSON))
 
 	claims, ok := clerk.SessionClaimsFromContext(ctx)
 	if !ok {

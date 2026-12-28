@@ -27,6 +27,10 @@ import (
 
 var debugMode bool
 
+// sessionAuth verifies the Clerk session token. It is a variable so tests can
+// substitute an identity without calling Clerk.
+var sessionAuth = clerkhttp.WithHeaderAuthorization()
+
 func debugLog(format string, v ...interface{}) {
 	if debugMode {
 		log.Printf("{\"severity\":\"DEBUG\",\"message\":\""+format+"\"}", v...)
@@ -139,7 +143,7 @@ func setupClerk() {
 	clerk.SetKey(clerkSecretKey)
 }
 
-func setupRouter(db *sql.DB, userHandler *handlers.UserHandler, carpoolHandler *handlers.CarPoolHandler, inviteHandler *handlers.InviteHandler, carpoolRideHandler *handlers.CarPoolRideHandler, webhookHandler *handlers.WebhookHandler, scheduleHandler *handlers.CarpoolScheduleHandler, locationHandler *handlers.LocationHandler, inviteLinkHandler *handlers.InviteLinkHandler, matchingHandler *handlers.MatchingHandler) *mux.Router {
+func setupRouter(db *sql.DB, access *handlers.AccessControl, userHandler *handlers.UserHandler, carpoolHandler *handlers.CarPoolHandler, inviteHandler *handlers.InviteHandler, carpoolRideHandler *handlers.CarPoolRideHandler, webhookHandler *handlers.WebhookHandler, scheduleHandler *handlers.CarpoolScheduleHandler, locationHandler *handlers.LocationHandler, inviteLinkHandler *handlers.InviteLinkHandler, matchingHandler *handlers.MatchingHandler) *mux.Router {
 	log.Printf("{\"severity\":\"INFO\",\"message\":\"Setting up router\"}")
 
 	r := mux.NewRouter()
@@ -168,16 +172,24 @@ func setupRouter(db *sql.DB, userHandler *handlers.UserHandler, carpoolHandler *
 
 	// Unprotected routes
 	r.HandleFunc("/webhook", webhookHandler.HandleClerkWebhook).Methods("POST")
-	r.HandleFunc("/carpools/{carpoolID}/schedules", scheduleHandler.CreateSchedule).Methods("POST", "OPTIONS")
-	r.HandleFunc("/carpools/{carpoolID}/schedules", scheduleHandler.GetCarpoolSchedules).Methods("GET", "OPTIONS")
-	r.HandleFunc("/schedules/{scheduleID}", scheduleHandler.GetScheduleByID).Methods("GET", "OPTIONS")
-	r.HandleFunc("/carpools/{carpoolID}/schedules", scheduleHandler.UpdateSchedule).Methods("PUT", "OPTIONS")
 	r.HandleFunc("/api/invite/{code}", inviteLinkHandler.GetInviteLink).Methods("GET")
+
+	// Protected routes that live outside /api. The paths are kept because the
+	// deployed frontend calls them; it already sends its session token.
+	legacy := r.NewRoute().Subrouter()
+	legacy.Use(sessionAuth)
+	legacy.Use(middleware.AuthMiddleware(db))
+	legacy.HandleFunc("/carpools/{carpoolID}/schedules", access.CarpoolCreator(scheduleHandler.CreateSchedule)).Methods("POST")
+	legacy.HandleFunc("/carpools/{carpoolID}/schedules", access.CarpoolMember(scheduleHandler.GetCarpoolSchedules)).Methods("GET")
+	legacy.HandleFunc("/carpools/{carpoolID}/schedules", access.CarpoolCreator(scheduleHandler.UpdateSchedule)).Methods("PUT")
+	legacy.HandleFunc("/schedules/{scheduleID}", access.ScheduleMember(scheduleHandler.GetScheduleByID)).Methods("GET")
+	legacy.HandleFunc("/carpools/rides/{rideID}/driver", access.RideMember(carpoolRideHandler.UpdateCarpoolRideDriver)).Methods("PUT")
+	legacy.HandleFunc("/users/{userID}/rides/total", access.Self(carpoolRideHandler.GetUserTotalRides)).Methods("GET")
 
 	// Protected routes
 	protected := r.PathPrefix("/api").Subrouter()
 	// Clerk middleware validates JWT tokens from Authorization header
-	protected.Use(clerkhttp.WithHeaderAuthorization())
+	protected.Use(sessionAuth)
 	protected.Use(middleware.AuthMiddleware(db))
 
 	protected.HandleFunc("/users", userHandler.CreateUser).Methods("POST")
@@ -193,7 +205,7 @@ func setupRouter(db *sql.DB, userHandler *handlers.UserHandler, carpoolHandler *
 	protected.HandleFunc("/carpools", carpoolHandler.CreateCarPool).Methods("POST")
 	protected.HandleFunc("/carpools/{id}", carpoolHandler.GetCarPool).Methods("GET")
 	protected.HandleFunc("/carpools/{id}/creator", carpoolHandler.GetCarpoolCreator).Methods("GET")
-	protected.HandleFunc("/carpools/{carpoolID}/members", carpoolHandler.GetCarpoolMembers).Methods("GET", "OPTIONS")
+	protected.HandleFunc("/carpools/{carpoolID}/members", access.CarpoolMember(carpoolHandler.GetCarpoolMembers)).Methods("GET", "OPTIONS")
 	protected.HandleFunc("/carpools/{id}", carpoolHandler.UpdateCarPool).Methods("PUT")
 	protected.HandleFunc("/carpools/{id}", carpoolHandler.DeleteCarPool).Methods("DELETE")
 	protected.HandleFunc("/carpools/search", carpoolHandler.SearchCarPools).Methods("POST")
@@ -201,25 +213,23 @@ func setupRouter(db *sql.DB, userHandler *handlers.UserHandler, carpoolHandler *
 	protected.HandleFunc("/rides/active", carpoolRideHandler.GetActiveRides).Methods("GET")
 	protected.HandleFunc("/rides/next", carpoolRideHandler.GetUserNextRide).Methods("GET")
 	protected.HandleFunc("/rides/completed", carpoolRideHandler.GetUserCompletedRides).Methods("GET")
-	protected.HandleFunc("/carpools/{id}/rides", carpoolRideHandler.CreateCarpoolRide).Methods("POST")
-	protected.HandleFunc("/carpools/rides/{rideID}/updateStatus", carpoolRideHandler.UpdateCarpoolRideStatus).Methods("PUT")
-	r.HandleFunc("/carpools/rides/{rideID}/driver", carpoolRideHandler.UpdateCarpoolRideDriver).Methods("PUT", "OPTIONS")
-	r.HandleFunc("/users/{userID}/rides/total", carpoolRideHandler.GetUserTotalRides).Methods("GET", "OPTIONS")
+	protected.HandleFunc("/carpools/{id}/rides", access.CarpoolMember(carpoolRideHandler.CreateCarpoolRide)).Methods("POST")
+	protected.HandleFunc("/carpools/rides/{rideID}/updateStatus", access.RideMember(carpoolRideHandler.UpdateCarpoolRideStatus)).Methods("PUT")
 	// Commented out to avoid route conflict - using date-based route instead
 	// protected.HandleFunc("/carpools/{id}/rides/{rideID}", carpoolRideHandler.GetCarpoolRide).Methods("GET")
-	protected.HandleFunc("/carpools/{id}/rides/{date}", carpoolRideHandler.GetCarpoolRidesByDate).Methods("GET", "OPTIONS")
+	protected.HandleFunc("/carpools/{id}/rides/{date}", access.CarpoolMember(carpoolRideHandler.GetCarpoolRidesByDate)).Methods("GET", "OPTIONS")
 	protected.HandleFunc("/carpools/creator/{creatorID}", carpoolHandler.GetCreatorCarpools).Methods("GET")
-	protected.HandleFunc("/carpools/users/{userID}", carpoolHandler.GetUserCarpools).Methods("GET")
-	protected.HandleFunc("/carpools/{carpoolID}/rides/{rideID}", carpoolRideHandler.DeleteCarpoolRide).Methods("DELETE")
-	protected.HandleFunc("/carpools/rides/{rideID}/participants/{userID}", carpoolRideHandler.RemoveParticipant).Methods("DELETE", "OPTIONS")
-	protected.HandleFunc("/carpools/rides/{rideID}/participants/{userID}", carpoolRideHandler.AddParticipantToRide).Methods("POST")
-	protected.HandleFunc("/carpools/{id}/rides", carpoolRideHandler.GetAllRidesForCarpool).Methods("GET")
+	protected.HandleFunc("/carpools/users/{userID}", access.Self(carpoolHandler.GetUserCarpools)).Methods("GET")
+	protected.HandleFunc("/carpools/{carpoolID}/rides/{rideID}", access.CarpoolCreator(carpoolRideHandler.DeleteCarpoolRide)).Methods("DELETE")
+	protected.HandleFunc("/carpools/rides/{rideID}/participants/{userID}", access.RideMember(carpoolRideHandler.RemoveParticipant)).Methods("DELETE", "OPTIONS")
+	protected.HandleFunc("/carpools/rides/{rideID}/participants/{userID}", access.RideMember(carpoolRideHandler.AddParticipantToRide)).Methods("POST")
+	protected.HandleFunc("/carpools/{id}/rides", access.CarpoolMember(carpoolRideHandler.GetAllRidesForCarpool)).Methods("GET")
 
 	protected.HandleFunc("/invites", inviteHandler.CreateInvite).Methods("POST")
 	protected.HandleFunc("/invites/accepted", inviteHandler.GetAcceptedInvitesSentByUser).Methods("GET")
 	protected.HandleFunc("/invites/{id}/updateStatus", inviteHandler.UpdateInviteStatus).Methods("PUT")
 	protected.HandleFunc("/invites/{id}", inviteHandler.GetInvite).Methods("GET")
-	protected.HandleFunc("/userinvites/{userID}", inviteHandler.GetUserInvites).Methods("GET")
+	protected.HandleFunc("/userinvites/{userID}", access.Self(inviteHandler.GetUserInvites)).Methods("GET")
 	protected.HandleFunc("/invites/{id}", inviteHandler.DeleteInvite).Methods("DELETE")
 	protected.HandleFunc("/invite/{code}/join", inviteLinkHandler.JoinViaInviteLink).Methods("POST")
 
@@ -231,24 +241,24 @@ func setupRouter(db *sql.DB, userHandler *handlers.UserHandler, carpoolHandler *
 	//api := r.PathPrefix("/api").Subrouter()
 	//users := api.PathPrefix("/users").Subrouter()
 	protected.HandleFunc("/users/me", userHandler.GetCurrentUser).Methods("GET", "OPTIONS")
-	protected.HandleFunc("/active-ride/user_{userID}", carpoolRideHandler.GetUserActiveRides).Methods("GET", "OPTIONS")
+	protected.HandleFunc("/active-ride/user_{userID}", access.Self(carpoolRideHandler.GetUserActiveRides)).Methods("GET", "OPTIONS")
 
 	protected.HandleFunc("/carpools/{carpoolID}/members", carpoolHandler.AddCarpoolMemberAPI).Methods("POST")
 	protected.HandleFunc("/carpools/{carpoolID}/add-to-future-rides", carpoolHandler.AddUserToFutureRidesAPI).Methods("POST")
 	protected.HandleFunc("/carpools/{carpoolID}/invite-link", inviteLinkHandler.CreateInviteLink).Methods("POST")
 
-	protected.HandleFunc("/location/update/{rideID}", locationHandler.UpdateLocation).Methods("POST")
-	protected.HandleFunc("/location/latest/{userID}/{rideID}", locationHandler.GetLatestLocation).Methods("GET")
-	protected.HandleFunc("/location/history/{userID}/{rideID}", locationHandler.GetLocationHistory).Methods("GET")
+	protected.HandleFunc("/location/update/{rideID}", access.RideMember(locationHandler.UpdateLocation)).Methods("POST")
+	protected.HandleFunc("/location/latest/{userID}/{rideID}", access.RideMember(locationHandler.GetLatestLocation)).Methods("GET")
+	protected.HandleFunc("/location/history/{userID}/{rideID}", access.RideMember(locationHandler.GetLocationHistory)).Methods("GET")
 	protected.HandleFunc("/location/settings", locationHandler.UpdateLocationSettings).Methods("PUT")
 	protected.HandleFunc("/location/settings", locationHandler.GetLocationSettings).Methods("GET")
-	protected.HandleFunc("/location/latest/{rideID}", locationHandler.GetAllLatestLocations).Methods("GET")
+	protected.HandleFunc("/location/latest/{rideID}", access.RideMember(locationHandler.GetAllLatestLocations)).Methods("GET")
 
-	protected.HandleFunc("/users/{id}", userHandler.GetUserByID).Methods("GET")
-	protected.HandleFunc("/users/{id}", userHandler.DeleteUser).Methods("DELETE")
+	protected.HandleFunc("/users/{id}", access.Self(userHandler.GetUserByID)).Methods("GET")
+	protected.HandleFunc("/users/{id}", access.Self(userHandler.DeleteUser)).Methods("DELETE")
 
 	protected.HandleFunc("/activity", userHandler.GetUserActivities).Methods("GET")
-	protected.HandleFunc("/carpools/{carpoolID}/days/{date}/participants", carpoolRideHandler.GetRideByCarpoolAndDateParticipants).Methods("GET")
+	protected.HandleFunc("/carpools/{carpoolID}/days/{date}/participants", access.CarpoolMember(carpoolRideHandler.GetRideByCarpoolAndDateParticipants)).Methods("GET")
 
 	// Matching routes
 	protected.HandleFunc("/matching/preferences", matchingHandler.GetUserMatchingPreferences).Methods("GET", "OPTIONS")
@@ -365,7 +375,8 @@ func main() {
 	inviteLinkHandler := handlers.NewInviteLinkHandler(inviteLinkRepo, userRepo, carpoolRepo)
 	matchingHandler := handlers.NewMatchingHandler(matchingRepo, userRepo, carpoolRepo, scheduleRepo, carpoolRideRepo, routeService, enhancedMatchingService)
 
-	router := setupRouter(db, userHandler, carpoolHandler, inviteHandler, carpoolRideHandler, webhookHandler, scheduleHandler, locationHandler, inviteLinkHandler, matchingHandler)
+	access := handlers.NewAccessControl(userRepo, carpoolRepo, carpoolRideRepo, scheduleRepo)
+	router := setupRouter(db, access, userHandler, carpoolHandler, inviteHandler, carpoolRideHandler, webhookHandler, scheduleHandler, locationHandler, inviteLinkHandler, matchingHandler)
 
 	port := os.Getenv("PORT")
 	if port == "" {

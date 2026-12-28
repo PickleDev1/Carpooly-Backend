@@ -443,6 +443,46 @@ func (h *CarPoolHandler) GetCarpoolMembers(w http.ResponseWriter, r *http.Reques
 	json.NewEncoder(w).Encode(members)
 }
 
+// mayAddMember allows the carpool's creator to add anyone, and lets a user add
+// themselves once they have accepted an invite. It writes the error response
+// itself when the caller may not proceed.
+func (h *CarPoolHandler) mayAddMember(w http.ResponseWriter, r *http.Request, carpoolID, newMemberID uuid.UUID) bool {
+	clerkID, ok := middleware.GetClerkIDFromContext(r.Context())
+	if !ok {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return false
+	}
+	callerID, err := h.userRepo.GetUserIDByClerkID(r.Context(), clerkID)
+	if err != nil {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return false
+	}
+	carpool, err := h.carpoolRepo.GetCarPool(r.Context(), carpoolID)
+	if err != nil {
+		http.Error(w, "Failed to verify access", http.StatusInternalServerError)
+		return false
+	}
+	if carpool == nil {
+		http.Error(w, "Carpool not found", http.StatusNotFound)
+		return false
+	}
+	if carpool.CreatorID == callerID {
+		return true
+	}
+	if callerID == newMemberID {
+		invited, err := h.carpoolRepo.HasAcceptedInvite(r.Context(), carpoolID, callerID)
+		if err != nil {
+			http.Error(w, "Failed to verify access", http.StatusInternalServerError)
+			return false
+		}
+		if invited {
+			return true
+		}
+	}
+	http.Error(w, "Forbidden", http.StatusForbidden)
+	return false
+}
+
 // AddCarpoolMemberAPI handles adding a user to carpool_members
 func (h *CarPoolHandler) AddCarpoolMemberAPI(w http.ResponseWriter, r *http.Request) {
 	startTime := time.Now()
@@ -468,6 +508,9 @@ func (h *CarPoolHandler) AddCarpoolMemberAPI(w http.ResponseWriter, r *http.Requ
 	if err != nil {
 		log.Printf("{\"severity\":\"ERROR\",\"message\":\"Invalid user ID format\",\"user_id_str\":\"%s\",\"error\":\"%v\"}", req.UserID, err)
 		http.Error(w, "Invalid user ID", http.StatusBadRequest)
+		return
+	}
+	if !h.mayAddMember(w, r, carpoolID, userID) {
 		return
 	}
 	log.Printf("{\"severity\":\"INFO\",\"message\":\"Adding member to carpool\",\"carpool_id\":\"%s\",\"user_id\":\"%s\"}", carpoolID, userID)
@@ -515,6 +558,9 @@ func (h *CarPoolHandler) AddUserToFutureRidesAPI(w http.ResponseWriter, r *http.
 	userID, err := uuid.Parse(req.UserID)
 	if err != nil {
 		http.Error(w, "Invalid user ID", http.StatusBadRequest)
+		return
+	}
+	if !h.mayAddMember(w, r, carpoolID, userID) {
 		return
 	}
 	err = h.carpoolRepo.AddUserToFutureRides(r.Context(), carpoolID, userID)

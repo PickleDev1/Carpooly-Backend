@@ -63,12 +63,7 @@ func AuthMiddleware(db *sql.DB) func(http.Handler) http.Handler {
 			authHeader := r.Header.Get("Authorization")
 			if authHeader != "" {
 				if strings.HasPrefix(authHeader, "Bearer ") {
-					previewLen := 20
-					if len(authHeader) < previewLen {
-						previewLen = len(authHeader)
-					}
-					tokenPreview := authHeader[:previewLen] + "..."
-					log.Printf("{\"severity\":\"DEBUG\",\"message\":\"Authorization header present\",\"preview\":\"%s\",\"length\":%d}", tokenPreview, len(authHeader))
+					log.Printf("{\"severity\":\"DEBUG\",\"message\":\"Authorization header present\",\"length\":%d}", len(authHeader))
 				} else {
 					log.Printf("{\"severity\":\"WARNING\",\"message\":\"Authorization header missing Bearer prefix\"}")
 				}

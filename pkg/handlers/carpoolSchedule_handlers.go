@@ -49,14 +49,6 @@ func (h *CarpoolScheduleHandler) CreateSchedule(w http.ResponseWriter, r *http.R
 		log.Printf("{\"severity\":\"DEBUG\",\"message\":\"Timezone header received for schedule creation\",\"timezone\":\"%s\"}", timezoneStr)
 	}
 
-	// Log all request headers
-	headers := make(map[string]string)
-	for k, v := range r.Header {
-		headers[k] = v[0]
-	}
-	headerJSON, _ := json.Marshal(headers)
-	log.Printf("{\"severity\":\"DEBUG\",\"message\":\"Request headers\",\"headers\":%s}", string(headerJSON))
-
 	// Read and log request body
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -118,9 +110,15 @@ func (h *CarpoolScheduleHandler) CreateSchedule(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	// Access was checked against the carpool in the URL, so the body must match it
+	if carpoolID.String() != strings.ToLower(mux.Vars(r)["carpoolID"]) {
+		http.Error(w, "Carpool ID does not match URL", http.StatusBadRequest)
+		return
+	}
+
 	// Verify carpool exists
 	carpool, err := h.carpoolRepo.GetCarPool(r.Context(), carpoolID)
-	if err != nil {
+	if err != nil || carpool == nil {
 		log.Printf("{\"severity\":\"ERROR\",\"message\":\"Failed to get carpool\",\"carpool_id\":\"%s\",\"error\":\"%v\"}",
 			carpoolID, err)
 		http.Error(w, "Carpool not found", http.StatusNotFound)
@@ -233,14 +231,8 @@ func (h *CarpoolScheduleHandler) GetScheduleByID(w http.ResponseWriter, r *http.
 }
 
 func (h *CarpoolScheduleHandler) UpdateSchedule(w http.ResponseWriter, r *http.Request) {
-	// Log request details with headers
-	headers := make(map[string]string)
-	for k, v := range r.Header {
-		headers[k] = v[0]
-	}
-	headerJSON, _ := json.Marshal(headers)
-	log.Printf("{\"severity\":\"INFO\",\"message\":\"Starting UpdateSchedule handler\",\"method\":\"%s\",\"url\":\"%s\",\"headers\":%s}",
-		r.Method, r.URL.String(), string(headerJSON))
+	log.Printf("{\"severity\":\"INFO\",\"message\":\"Starting UpdateSchedule handler\",\"method\":\"%s\",\"url\":\"%s\"}",
+		r.Method, r.URL.String())
 
 	vars := mux.Vars(r)
 	carpoolID, err := uuid.Parse(vars["carpoolID"])

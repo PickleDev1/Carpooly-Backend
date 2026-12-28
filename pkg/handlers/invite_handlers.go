@@ -4,7 +4,6 @@ import (
 	"car-backend/middleware"
 	"car-backend/pkg/models"
 	"car-backend/pkg/repository"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -62,6 +61,28 @@ func (h *InviteHandler) CreateInvite(w http.ResponseWriter, r *http.Request) {
 		log.Printf("{\"severity\":\"ERROR\",\"message\":\"Invalid carpool ID format\",\"carpool_id\":\"%s\",\"error\":%v}", invite.CarpoolID, err)
 		http.Error(w, "Invalid carpool ID format", http.StatusBadRequest)
 		return
+	}
+
+	// Only people already in the carpool may invite others to it
+	carpool, err := h.carpoolRepo.GetCarPool(r.Context(), carpoolID)
+	if err != nil {
+		http.Error(w, "Failed to verify access", http.StatusInternalServerError)
+		return
+	}
+	if carpool == nil {
+		http.Error(w, "Carpool not found", http.StatusNotFound)
+		return
+	}
+	if carpool.CreatorID != fromUserID {
+		isMember, err := h.carpoolRepo.IsUserMemberOfCarpool(r.Context(), carpoolID, fromUserID)
+		if err != nil {
+			http.Error(w, "Failed to verify access", http.StatusInternalServerError)
+			return
+		}
+		if !isMember {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
 	}
 
 	// Create new invite
@@ -133,7 +154,7 @@ func (h *InviteHandler) sendInviteEmail(invite *models.Invite, fromUser *models.
 				<p>Hello,</p>
 				<p>You've been invited by %s to join a carpool group: <strong>%s</strong></p>
 				<div style="text-align: center; margin-top: 30px;">
-					<a href="https://carpooly-web.vercel.app/invites/%s" 
+					<a href="https://www.carpooly.app/dashboard" 
 					   style="background-color: #4F46E5; color: white; padding: 12px 24px; 
 							  text-decoration: none; border-radius: 4px;">
 						View Invitation
@@ -141,7 +162,7 @@ func (h *InviteHandler) sendInviteEmail(invite *models.Invite, fromUser *models.
 				</div>
 			</div>
 		</div>
-	`, fromUser.Name, carpool.CarpoolName, invite.ID)
+	`, fromUser.Name, carpool.CarpoolName)
 
 	params := &resend.SendEmailRequest{
 		From:    "Carpooly <invites@carpooly.app>",
@@ -152,6 +173,31 @@ func (h *InviteHandler) sendInviteEmail(invite *models.Invite, fromUser *models.
 
 	_, err := client.Emails.Send(params)
 	return err
+}
+
+// inviteForCaller loads an invite if the caller sent or received it. It writes
+// the error response itself when they did not.
+func (h *InviteHandler) inviteForCaller(w http.ResponseWriter, r *http.Request, inviteID uuid.UUID) (*models.Invite, bool) {
+	clerkID, ok := middleware.GetClerkIDFromContext(r.Context())
+	if !ok {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return nil, false
+	}
+	invite, err := h.inviteRepo.GetInvite(r.Context(), inviteID)
+	if err != nil {
+		http.Error(w, "Failed to get invite", http.StatusInternalServerError)
+		return nil, false
+	}
+	if invite == nil {
+		http.Error(w, "Invite not found", http.StatusNotFound)
+		return nil, false
+	}
+	user, err := h.userRepo.GetUserByClerkID(clerkID)
+	if err != nil || user == nil || (user.ID != invite.FromUser && user.Email != invite.ToUser) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return nil, false
+	}
+	return invite, true
 }
 
 func (h *InviteHandler) GetInvite(w http.ResponseWriter, r *http.Request) {
@@ -166,14 +212,8 @@ func (h *InviteHandler) GetInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	invite, err := h.inviteRepo.GetInvite(r.Context(), inviteID)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			log.Printf("{\"severity\":\"ERROR\",\"message\":\"Invite not found\",\"invite_id\":\"%s\"}", inviteID)
-			http.Error(w, "Invite not found", http.StatusNotFound)
-			return
-		}
-		http.Error(w, fmt.Sprintf("Failed to get invite: %v", err), http.StatusInternalServerError)
+	invite, ok := h.inviteForCaller(w, r, inviteID)
+	if !ok {
 		return
 	}
 
@@ -187,6 +227,10 @@ func (h *InviteHandler) DeleteInvite(w http.ResponseWriter, r *http.Request) {
 	inviteID, err := uuid.Parse(inviteIDStr)
 	if err != nil {
 		http.Error(w, "Invalid invite ID", http.StatusBadRequest)
+		return
+	}
+
+	if _, ok := h.inviteForCaller(w, r, inviteID); !ok {
 		return
 	}
 
@@ -271,6 +315,10 @@ func (h *InviteHandler) UpdateInviteStatus(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		log.Printf("{\"severity\":\"ERROR\",\"message\":\"Failed to get invite\",\"error\":\"%v\"}", err)
 		http.Error(w, "Failed to get invite", http.StatusInternalServerError)
+		return
+	}
+	if invite == nil {
+		http.Error(w, "Invite not found", http.StatusNotFound)
 		return
 	}
 

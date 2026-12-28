@@ -60,25 +60,8 @@ func (h *MatchingHandler) GetUserMatchingPreferences(w http.ResponseWriter, r *h
 	// Log the incoming request method and URL
 	log.Printf("{\"severity\":\"INFO\",\"message\":\"Received GetUserMatchingPreferences request\",\"method\":\"%s\",\"url\":\"%s\"}", r.Method, r.URL.String())
 
-	// Log all request headers for debugging authentication
-	headers := make(map[string]string)
-	for k, v := range r.Header {
-		headers[k] = v[0]
-	}
-	headersJSON, _ := json.Marshal(headers)
-	log.Printf("{\"severity\":\"DEBUG\",\"message\":\"GetUserMatchingPreferences request headers\",\"headers\":%s}", string(headersJSON))
-
-	// Specifically log the Authorization header
-	authHeader := r.Header.Get("Authorization")
-	if authHeader == "" {
+	if r.Header.Get("Authorization") == "" {
 		log.Printf("{\"severity\":\"ERROR\",\"message\":\"GetUserMatchingPreferences: No Authorization header provided\"}")
-	} else {
-		// Log the first part of the token for debugging (don't log the full token for security)
-		if len(authHeader) > 20 {
-			log.Printf("{\"severity\":\"DEBUG\",\"message\":\"GetUserMatchingPreferences: Authorization header present\",\"header_start\":\"%s...\",\"header_length\":%d}", authHeader[:20], len(authHeader))
-		} else {
-			log.Printf("{\"severity\":\"DEBUG\",\"message\":\"GetUserMatchingPreferences: Authorization header present\",\"header\":\"%s\"}", authHeader)
-		}
 	}
 
 	// Log the raw request for debugging
@@ -551,25 +534,8 @@ func (h *MatchingHandler) GetPotentialMatches(w http.ResponseWriter, r *http.Req
 	// Log the incoming request method and URL
 	log.Printf("{\"severity\":\"INFO\",\"message\":\"Received GetPotentialMatches request\",\"method\":\"%s\",\"url\":\"%s\"}", r.Method, r.URL.String())
 
-	// Log all request headers for debugging authentication
-	headers := make(map[string]string)
-	for k, v := range r.Header {
-		headers[k] = v[0]
-	}
-	headersJSON, _ := json.Marshal(headers)
-	log.Printf("{\"severity\":\"DEBUG\",\"message\":\"GetPotentialMatches request headers\",\"headers\":%s}", string(headersJSON))
-
-	// Specifically log the Authorization header
-	authHeader := r.Header.Get("Authorization")
-	if authHeader == "" {
+	if r.Header.Get("Authorization") == "" {
 		log.Printf("{\"severity\":\"ERROR\",\"message\":\"GetPotentialMatches: No Authorization header provided\"}")
-	} else {
-		// Log the first part of the token for debugging (don't log the full token for security)
-		if len(authHeader) > 20 {
-			log.Printf("{\"severity\":\"DEBUG\",\"message\":\"GetPotentialMatches: Authorization header present\",\"header_start\":\"%s...\",\"header_length\":%d}", authHeader[:20], len(authHeader))
-		} else {
-			log.Printf("{\"severity\":\"DEBUG\",\"message\":\"GetPotentialMatches: Authorization header present\",\"header\":\"%s\"}", authHeader)
-		}
 	}
 
 	// Log the raw request for debugging
@@ -1061,25 +1027,8 @@ func (h *MatchingHandler) FindMatches(w http.ResponseWriter, r *http.Request) {
 	log.Printf("{\"severity\":\"INFO\",\"message\":\"🚀 ROUTE CALLED: /api/matching/find-matches\",\"method\":\"%s\",\"url\":\"%s\",\"remote_addr\":\"%s\"}",
 		r.Method, r.URL.String(), r.RemoteAddr)
 
-	// Debug: log request headers and Authorization for missing claims diagnosis
-	headers := make(map[string]string)
-	for k, v := range r.Header {
-		if len(v) > 0 {
-			headers[k] = v[0]
-		}
-	}
-	headersJSON, _ := json.Marshal(headers)
-	log.Printf("{\"severity\":\"DEBUG\",\"message\":\"FindMatches request headers\",\"headers\":%s}", string(headersJSON))
-
-	authHeader := r.Header.Get("Authorization")
-	if authHeader == "" {
+	if r.Header.Get("Authorization") == "" {
 		log.Printf("{\"severity\":\"ERROR\",\"message\":\"FindMatches: No Authorization header provided\"}")
-	} else {
-		if len(authHeader) > 20 {
-			log.Printf("{\"severity\":\"DEBUG\",\"message\":\"FindMatches: Authorization header present\",\"header_start\":\"%s...\",\"header_length\":%d}", authHeader[:20], len(authHeader))
-		} else {
-			log.Printf("{\"severity\":\"DEBUG\",\"message\":\"FindMatches: Authorization header present\",\"header\":\"%s\"}", authHeader)
-		}
 	}
 
 	claims, ok := clerk.SessionClaimsFromContext(r.Context())
@@ -1309,25 +1258,8 @@ func (h *MatchingHandler) GetMatchRequests(w http.ResponseWriter, r *http.Reques
 	// Log the incoming request method and URL
 	log.Printf("{\"severity\":\"INFO\",\"message\":\"Received GetMatchRequests request\",\"method\":\"%s\",\"url\":\"%s\"}", r.Method, r.URL.String())
 
-	// Log all request headers for debugging authentication
-	headers := make(map[string]string)
-	for k, v := range r.Header {
-		headers[k] = v[0]
-	}
-	headersJSON, _ := json.Marshal(headers)
-	log.Printf("{\"severity\":\"DEBUG\",\"message\":\"GetMatchRequests request headers\",\"headers\":%s}", string(headersJSON))
-
-	// Specifically log the Authorization header
-	authHeader := r.Header.Get("Authorization")
-	if authHeader == "" {
+	if r.Header.Get("Authorization") == "" {
 		log.Printf("{\"severity\":\"ERROR\",\"message\":\"GetMatchRequests: No Authorization header provided\"}")
-	} else {
-		// Log the first part of the token for debugging (don't log the full token for security)
-		if len(authHeader) > 20 {
-			log.Printf("{\"severity\":\"DEBUG\",\"message\":\"GetMatchRequests: Authorization header present\",\"header_start\":\"%s...\",\"header_length\":%d}", authHeader[:20], len(authHeader))
-		} else {
-			log.Printf("{\"severity\":\"DEBUG\",\"message\":\"GetMatchRequests: Authorization header present\",\"header\":\"%s\"}", authHeader)
-		}
 	}
 
 	// Log the raw request for debugging
