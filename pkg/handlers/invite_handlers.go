@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
-	"github.com/resend/resend-go/v2"
 )
 
 type InviteHandler struct {
@@ -90,7 +89,7 @@ func (h *InviteHandler) CreateInvite(w http.ResponseWriter, r *http.Request) {
 		ID:        uuid.New(),
 		CarpoolID: carpoolID,
 		FromUser:  fromUserID,
-		ToUser:    invite.Email,
+		ToUser:    strings.ToLower(strings.TrimSpace(invite.Email)),
 		Status:    models.InviteStatusPending,
 		CreatedAt: time.Now(),
 		UpdatedAt: time.Now(),
@@ -135,44 +134,6 @@ func (h *InviteHandler) CreateInvite(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(newInvite)
-}
-
-func (h *InviteHandler) sendInviteEmail(invite *models.Invite, fromUser *models.User, carpool *models.Carpool) error {
-	resendAPIKey := os.Getenv("RESEND_API_KEY")
-	if resendAPIKey == "" {
-		return fmt.Errorf("RESEND_API_KEY not set")
-	}
-
-	client := resend.NewClient(resendAPIKey)
-
-	htmlContent := fmt.Sprintf(`
-		<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-			<div style="background-color: #4F46E5; padding: 20px; text-align: center;">
-				<h1 style="color: white; margin: 0;">Carpooly Invitation</h1>
-			</div>
-			<div style="padding: 20px; border: 1px solid #ddd; border-top: none;">
-				<p>Hello,</p>
-				<p>You've been invited by %s to join a carpool group: <strong>%s</strong></p>
-				<div style="text-align: center; margin-top: 30px;">
-					<a href="https://www.carpooly.app/dashboard" 
-					   style="background-color: #4F46E5; color: white; padding: 12px 24px; 
-							  text-decoration: none; border-radius: 4px;">
-						View Invitation
-					</a>
-				</div>
-			</div>
-		</div>
-	`, fromUser.Name, carpool.CarpoolName)
-
-	params := &resend.SendEmailRequest{
-		From:    "Carpooly <invites@carpooly.app>",
-		To:      []string{invite.ToUser},
-		Subject: fmt.Sprintf("Join %s's Carpool Group on Carpooly", fromUser.Name),
-		Html:    htmlContent,
-	}
-
-	_, err := client.Emails.Send(params)
-	return err
 }
 
 // inviteForCaller loads an invite if the caller sent or received it. It writes

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"car-backend/middleware"
 	"car-backend/pkg/models"
 	"car-backend/pkg/repository"
 	"car-backend/pkg/services"
@@ -11,7 +12,6 @@ import (
 	"io"
 	"log"
 	"math"
-	"math/rand"
 	"net/http"
 	"os"
 	"strconv"
@@ -817,29 +817,12 @@ func (h *MatchingHandler) GetPotentialMatches(w http.ResponseWriter, r *http.Req
 			routeOverlapPercent = *match.RouteOverlapPercentage
 		}
 
-		// Get schedule compatibility details
+		// Show the other person's own schedule
 		var scheduleDetails map[string]interface{}
 		if match.User2 != nil {
-			if requestingUser != nil {
-				details := h.enhancedMatchingService.GetScheduleCompatibilityDetails(requestingUser, match.User2)
-				scheduleScorePercent := details.CompatibilityScore * 100.0
-				scheduleDetails = map[string]interface{}{
-					"departure_time":           details.DepartureTime,
-					"frequency":                details.Frequency,
-					"flexibility_minutes":      details.FlexibilityMinutes,
-					"compatibility_score":      details.CompatibilityScore,
-					"compatibility_percentage": math.Round(scheduleScorePercent*10) / 10,
-				}
-			}
-		}
-		if scheduleDetails == nil {
-			// Fallback schedule details
-			scheduleDetails = map[string]interface{}{
-				"departure_time":           "8:00 AM",
-				"frequency":                "Daily",
-				"flexibility_minutes":      15,
-				"compatibility_score":      0.6,
-				"compatibility_percentage": 60.0,
+			prefs, err := h.matchingRepo.GetUserMatchingPreferences(r.Context(), match.User2.ID.String())
+			if err == nil {
+				scheduleDetails = describeSchedule(prefs)
 			}
 		}
 
@@ -1072,6 +1055,17 @@ func (h *MatchingHandler) FindMatches(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Without a destination there is nothing to match on
+	if userPrefs == nil || userPrefs.DestinationLatitude == nil || userPrefs.DestinationLongitude == nil ||
+		(*userPrefs.DestinationLatitude == 0 && *userPrefs.DestinationLongitude == 0) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"matches_found": 0,
+			"message":       "Set a destination in your matching preferences to find matches",
+		})
+		return
+	}
+
 	// Use FindCandidatesByPreferences to filter by destination and home location proximity
 	// This is the preferred method as it filters by destination, home location, and other preferences
 	var users []*models.User
@@ -1137,31 +1131,6 @@ func (h *MatchingHandler) FindMatches(w http.ResponseWriter, r *http.Request) {
 		potentialMatch, err := h.enhancedMatchingService.CalculateRealCompatibility(currentUser, user)
 		if err != nil {
 			log.Printf("{\"severity\":\"ERROR\",\"message\":\"FindMatches: Error calculating real compatibility\",\"user_uuid\":\"%s\",\"target_user_id\":\"%s\",\"error\":\"%v\"}", userUUID.String(), user.ID.String(), err)
-			// Fallback to basic compatibility score if real calculation fails
-			compatibilityScore := calculateDemographicCompatibilityScore(userPrefs, user)
-			matchReasons := generateMatchReasons(userPrefs, user)
-
-			match := &models.PotentialMatch{
-				User1ID:                  userUUID.String(),
-				User2ID:                  user.ID.String(),
-				CompatibilityScore:       compatibilityScore,
-				RouteOverlapPercentage:   &[]float64{75.0, 85.0, 90.0}[rand.Intn(3)],
-				TotalDistanceMiles:       &[]float64{8.5, 12.3, 15.7}[rand.Intn(3)],
-				EstimatedSavingsPerMonth: &[]float64{45.0, 67.0, 89.0}[rand.Intn(3)],
-				MatchReasons:             matchReasons,
-				Status:                   "active",
-				ExpiresAt:                time.Now().AddDate(0, 0, 7),
-			}
-
-			log.Printf("{\"severity\":\"WARNING\",\"message\":\"FindMatches: Using fallback compatibility calculation\",\"user_uuid\":\"%s\",\"target_user_id\":\"%s\",\"compatibility_score\":%.2f}", userUUID.String(), user.ID.String(), compatibilityScore)
-
-			err = h.matchingRepo.CreatePotentialMatch(r.Context(), match)
-			if err != nil {
-				log.Printf("{\"severity\":\"ERROR\",\"message\":\"FindMatches: Error creating fallback potential match\",\"user_uuid\":\"%s\",\"target_user_id\":\"%s\",\"error\":\"%v\"}", userUUID.String(), user.ID.String(), err)
-				continue
-			}
-
-			matches = append(matches, match)
 			continue
 		}
 
@@ -1864,81 +1833,6 @@ func validateDemographicPreferences(preferences models.DemographicPreferences) e
 	return nil
 }
 
-// Helper functions for demographic matching
-
-// calculateDemographicCompatibilityScore calculates compatibility score based on demographic preferences
-func calculateDemographicCompatibilityScore(userPrefs *models.UserMatchingPreferences, targetUser *models.User) float64 {
-	if userPrefs == nil {
-		// Fallback to basic score if no preferences
-		return 0.7 + rand.Float64()*0.3
-	}
-
-	// Base score starts at 0.5
-	score := 0.5
-
-	// For now, we'll use a simplified scoring system
-	// In a real implementation, you'd fetch the target user's demographics from the database
-	// and compare them with the user's preferences
-
-	// Age compatibility (if we had target user demographics)
-	// if targetUserDemographics.AgeRange matches userPrefs.DemographicPreferences.AgePreferences {
-	//     score += 0.2
-	// }
-
-	// Gender compatibility
-	// if targetUserDemographics.Gender matches userPrefs.DemographicPreferences.GenderPreferences {
-	//     score += 0.15
-	// }
-
-	// Student status compatibility
-	// if targetUserDemographics.StudentStatus matches userPrefs.DemographicPreferences.StudentPreference {
-	//     score += 0.15
-	// }
-
-	// For now, add some randomness to simulate demographic matching
-	// In production, this would be based on actual demographic data
-	demographicBonus := rand.Float64() * 0.3
-	score += demographicBonus
-
-	// Ensure score is between 0.5 and 1.0
-	if score > 1.0 {
-		score = 1.0
-	}
-
-	return score
-}
-
-// generateMatchReasons generates match reasons based on compatibility
-func generateMatchReasons(userPrefs *models.UserMatchingPreferences, targetUser *models.User) models.MatchReasons {
-	reasons := []string{}
-
-	// Base reasons that are always included
-	reasons = append(reasons, "Same destination")
-
-	// Add demographic-based reasons if preferences exist
-	if userPrefs != nil && len(userPrefs.DemographicPreferences.AgePreferences) > 0 {
-		reasons = append(reasons, "Demographic compatibility")
-	}
-
-	// Add schedule-based reasons
-	reasons = append(reasons, "Similar schedule")
-
-	// Add location-based reasons
-	reasons = append(reasons, "Close pickup location")
-
-	// Add flexibility reasons
-	if userPrefs != nil && userPrefs.ScheduleFlexibilityMinutes > 30 {
-		reasons = append(reasons, "Flexible schedule")
-	}
-
-	// Ensure we have at least 2 reasons
-	if len(reasons) < 2 {
-		reasons = append(reasons, "Route overlap")
-	}
-
-	return models.MatchReasons(reasons)
-}
-
 // validateMatchRequest validates a match request payload
 func (h *MatchingHandler) validateMatchRequest(payload *models.MatchRequestPayload, fromUserID string) error {
 	// Check if user is trying to send request to themselves
@@ -1998,6 +1892,13 @@ func (h *MatchingHandler) createCarpoolFromMatchRequest(ctx context.Context, req
 		availableSeats = 0 // Minimum 0 available seats (safety check for edge cases)
 	}
 
+	// Preferences store the destination as coordinates; the site turns them into
+	// an address when it shows the carpool
+	destination := carpoolName
+	if fromUserPrefs != nil && fromUserPrefs.DestinationLatitude != nil && fromUserPrefs.DestinationLongitude != nil {
+		destination = fmt.Sprintf("%.6f,%.6f", *fromUserPrefs.DestinationLatitude, *fromUserPrefs.DestinationLongitude)
+	}
+
 	// Create the carpool with merged preferences
 	carpool := &models.Carpool{
 		ID:                 uuid.New(),
@@ -2005,7 +1906,7 @@ func (h *MatchingHandler) createCarpoolFromMatchRequest(ctx context.Context, req
 		CarpoolName:        carpoolName,
 		Status:             true,                         // Active
 		AvailableSeats:     availableSeats,               // Calculated with safety check
-		DestinationAddress: carpoolName,                  // Use the generated name as destination address
+		DestinationAddress: destination,
 		Seats:              request.PreferredCarpoolSize, // Use the preferred carpool size from the match request
 		CreatedAt:          time.Now(),
 		UpdatedAt:          time.Now(),
@@ -2059,7 +1960,8 @@ type MergedPreferences struct {
 // It creates a separate schedule for each common commute day and generates rides for all of them
 func (h *MatchingHandler) createCarpoolSchedule(ctx context.Context, carpoolID uuid.UUID, fromUserPrefs, toUserPrefs *models.UserMatchingPreferences) error {
 	// Merge both users' preferences intelligently
-	mergedPrefs := h.mergeUserPreferences(fromUserPrefs, toUserPrefs)
+	loc := h.locationFor(ctx)
+	mergedPrefs := h.mergeUserPreferences(fromUserPrefs, toUserPrefs, loc)
 
 	log.Printf("{\"severity\":\"INFO\",\"message\":\"Creating carpool schedules with merged preferences\",\"carpool_id\":\"%s\",\"leave_time\":\"%s\",\"commute_days\":\"%v\",\"max_detour\":\"%d\",\"driver_pref\":\"%s\"}",
 		carpoolID.String(), mergedPrefs.LeaveTime.Format("15:04"), mergedPrefs.CommuteDays, mergedPrefs.MaxDetourMinutes, mergedPrefs.DriverPreference)
@@ -2080,8 +1982,6 @@ func (h *MatchingHandler) createCarpoolSchedule(ctx context.Context, carpoolID u
 	startTime := mergedPrefs.LeaveTime
 	scheduleType := "weekly"
 
-	// Determine default timezone
-	loc := h.getDefaultLocation()
 	now := time.Now().In(loc)
 
 	// Match acceptance date (start_date for all schedules)
@@ -2153,7 +2053,7 @@ func (h *MatchingHandler) generateRidesFromSchedule(ctx context.Context, schedul
 		schedule.ID, schedule.ScheduleType, schedule.DayOfWeek)
 
 	var rides []*models.CarpoolRide
-	loc := h.getDefaultLocation()
+	loc := h.locationFor(ctx)
 	currentDate := schedule.StartDate.In(loc)
 
 	// Generate rides for configured horizon (default 90 days)
@@ -2257,11 +2157,11 @@ func (h *MatchingHandler) generateRidesFromSchedule(ctx context.Context, schedul
 }
 
 // mergeUserPreferences intelligently merges two users' preferences for carpool creation
-func (h *MatchingHandler) mergeUserPreferences(user1, user2 *models.UserMatchingPreferences) *MergedPreferences {
+func (h *MatchingHandler) mergeUserPreferences(user1, user2 *models.UserMatchingPreferences, loc *time.Location) *MergedPreferences {
 	log.Printf("{\"severity\":\"INFO\",\"message\":\"Merging user preferences\",\"user1_id\":\"%s\",\"user2_id\":\"%s\"}", user1.UserID, user2.UserID)
 
 	// Calculate optimal leave time (earlier time wins for punctuality)
-	leaveTime := h.calculateOptimalLeaveTime(user1.ArrivalTime, user2.ArrivalTime)
+	leaveTime := h.calculateOptimalLeaveTime(user1.ArrivalTime, user2.ArrivalTime, loc)
 
 	// Calculate common commute days (intersection)
 	commuteDays := h.calculateCommonCommuteDays(user1.CommuteDays, user2.CommuteDays)
@@ -2288,9 +2188,7 @@ func (h *MatchingHandler) mergeUserPreferences(user1, user2 *models.UserMatching
 }
 
 // calculateOptimalLeaveTime determines the best leave time based on both users' arrival times
-func (h *MatchingHandler) calculateOptimalLeaveTime(user1Time, user2Time *string) time.Time {
-	// Get default location for timezone-aware parsing
-	loc := h.getDefaultLocation()
+func (h *MatchingHandler) calculateOptimalLeaveTime(user1Time, user2Time *string, loc *time.Location) time.Time {
 	// Default time if both are nil (8:00 AM in local timezone)
 	defaultTime := time.Date(2024, 1, 1, 8, 0, 0, 0, loc)
 
@@ -2476,6 +2374,18 @@ func (h *MatchingHandler) getDayOfWeekNumber(day string) *int {
 	return nil
 }
 
+// locationFor returns the caller's time zone, which the site sends with every
+// request. Arrival times such as "09:00" mean local time, and the server itself
+// runs in UTC.
+func (h *MatchingHandler) locationFor(ctx context.Context) *time.Location {
+	if tz, ok := middleware.GetTimezoneFromContext(ctx); ok && tz != "" && tz != "UTC" {
+		if loc, err := time.LoadLocation(tz); err == nil {
+			return loc
+		}
+	}
+	return h.getDefaultLocation()
+}
+
 // getDefaultLocation returns the timezone location to use for schedules/rides
 // Uses CARPOOL_DEFAULT_TZ if set, otherwise falls back to time.Local
 func (h *MatchingHandler) getDefaultLocation() *time.Location {
@@ -2511,4 +2421,31 @@ func (h *MatchingHandler) getRideGenerationDays() int {
 	}
 	log.Printf("{\"severity\":\"WARNING\",\"message\":\"Invalid RIDE_GENERATION_DAYS, using default\",\"value\":\"%s\"}", val)
 	return 90
+}
+
+// describeSchedule turns saved preferences into the text on a match card. Parts
+// the person has not filled in are left out.
+func describeSchedule(prefs *models.UserMatchingPreferences) map[string]interface{} {
+	if prefs == nil {
+		return nil
+	}
+	details := map[string]interface{}{"flexibility_minutes": prefs.ScheduleFlexibilityMinutes}
+	if prefs.ArrivalTime != nil {
+		for _, layout := range []string{"15:04:05", "15:04"} {
+			if arrival, err := time.Parse(layout, *prefs.ArrivalTime); err == nil {
+				details["departure_time"] = "Arrive by " + arrival.Format("3:04 PM")
+				break
+			}
+		}
+	}
+	var days []string
+	for _, day := range prefs.CommuteDays {
+		if len(day) >= 3 {
+			days = append(days, strings.ToUpper(day[:1])+strings.ToLower(day[1:3]))
+		}
+	}
+	if len(days) > 0 {
+		details["frequency"] = strings.Join(days, ", ")
+	}
+	return details
 }

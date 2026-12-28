@@ -2,7 +2,7 @@
 # Secrets are read from Google Secret Manager and must never be written here.
 # Create each one once, before the first deploy:
 #   printf '%s' 'VALUE' | gcloud secrets create NAME --data-file=- --project carpooly-login
-# Names: db-password, clerk-secret-key-dev, resend-api-key-dev, webhook-secret-dev
+# Names: db-password, clerk-secret-key-dev, webhook-secret-dev
 # The Cloud Run service account needs roles/secretmanager.secretAccessor on them.
 set -euo pipefail
 
@@ -35,7 +35,6 @@ gcloud run deploy car-backend-dev \
     --set-env-vars DB_HOST=34.168.6.42 \
     --set-env-vars DB_PORT=5432 \
     --set-secrets CLERK_SECRET_KEY=clerk-secret-key-dev:latest \
-    --set-secrets RESEND_API_KEY=resend-api-key-dev:latest \
     --set-secrets WEBHOOK_SECRET=webhook-secret-dev:latest \
     --set-env-vars ENV=dev \
     --set-secrets DB_PASSWORD=db-password:latest \

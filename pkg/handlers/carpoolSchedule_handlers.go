@@ -152,8 +152,15 @@ func (h *CarpoolScheduleHandler) CreateSchedule(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	// Ride dates are calendar days where the user is, not in UTC: a 6:30 PM ride
+	// in California is already the next day in UTC.
+	location, err := time.LoadLocation(timezoneStr)
+	if err != nil {
+		location = time.UTC
+	}
+
 	// Generate rides from schedule
-	if err := h.generateRidesFromSchedule(r.Context(), schedule, carpool); err != nil {
+	if err := h.generateRidesFromSchedule(r.Context(), schedule, location); err != nil {
 		log.Printf("{\"severity\":\"ERROR\",\"message\":\"Failed to generate rides from schedule\",\"error\":\"%v\",\"schedule_id\":\"%s\",\"timezone\":\"%s\"}",
 			err, schedule.ID, timezoneStr)
 		// Don't fail the request, just log the error
@@ -328,91 +335,54 @@ func (h *CarpoolScheduleHandler) UpdateSchedule(w http.ResponseWriter, r *http.R
 	json.NewEncoder(w).Encode(schedule)
 }
 
-// generateRidesFromSchedule creates individual rides based on a carpool schedule
-func (h *CarpoolScheduleHandler) generateRidesFromSchedule(ctx context.Context, schedule *models.CarpoolSchedule, carpool *models.Carpool) error {
-	log.Printf("{\"severity\":\"INFO\",\"message\":\"Generating rides from schedule\",\"schedule_id\":\"%s\",\"schedule_type\":\"%s\"}",
-		schedule.ID, schedule.ScheduleType)
-
-	var rides []*models.CarpoolRide
-	currentDate := schedule.StartDate
-
-	// Set end date - if schedule.EndDate is nil, use a reasonable default (e.g., 30 days from start)
-	endDate := schedule.StartDate.AddDate(0, 0, 30) // Default to 30 days
-	if schedule.EndDate != nil {
-		endDate = *schedule.EndDate
+// generateRidesFromSchedule creates the individual rides for a schedule. Rides
+// without an end date are created three months ahead.
+func (h *CarpoolScheduleHandler) generateRidesFromSchedule(ctx context.Context, schedule *models.CarpoolSchedule, location *time.Location) error {
+	members, err := h.carpoolRepo.GetCarpoolMembers(ctx, schedule.CarpoolID)
+	if err != nil {
+		return err
 	}
 
-	// Generate rides until we reach the end date
-	for currentDate.Before(endDate) || currentDate.Equal(endDate) {
-		var shouldCreateRide bool
-
-		switch schedule.ScheduleType {
-		case "one_time":
-			// For one-time schedules, only create one ride on the start date
-			shouldCreateRide = currentDate.Equal(schedule.StartDate)
-		case "daily":
-			// For daily schedules, create a ride every day
-			shouldCreateRide = true
-		case "weekly":
-			// For weekly schedules, create a ride on the specified day of week
-			if schedule.DayOfWeek != nil {
-				shouldCreateRide = int(currentDate.Weekday()) == *schedule.DayOfWeek
-			}
-		}
-
-		if shouldCreateRide {
-			// Create the ride start time by combining the date with the schedule time
-			rideStartTime := time.Date(
-				currentDate.Year(), currentDate.Month(), currentDate.Day(),
-				schedule.StartTime.Hour(), schedule.StartTime.Minute(), 0, 0,
-				schedule.StartTime.Location(),
-			)
-
-			// Always create rides, regardless of date
-			creator, err := h.userRepo.GetUserByID(carpool.CreatorID)
-			if err != nil {
-				log.Printf("{\"severity\":\"ERROR\",\"message\":\"Failed to fetch creator for ride participants\",\"creator_id\":\"%s\",\"error\":\"%v\"}", carpool.CreatorID, err)
-			}
-			participants := []models.User{}
-			if creator != nil {
-				participants = append(participants, *creator)
-			}
-			ride := &models.CarpoolRide{
-				ID:           uuid.New(),
-				CarpoolID:    schedule.CarpoolID,
-				StartTime:    rideStartTime,
-				Status:       0, // Default status (pending)
-				Participants: participants,
-				CreatedAt:    time.Now(),
-				UpdatedAt:    time.Now(),
-			}
-
-			rides = append(rides, ride)
-			log.Printf("{\"severity\":\"DEBUG\",\"message\":\"Generated ride\",\"ride_id\":\"%s\",\"start_time\":\"%s\"}",
-				ride.ID, ride.StartTime.Format("2006-01-02 15:04:05"))
-		}
-
-		// Move to next day
-		currentDate = currentDate.AddDate(0, 0, 1)
-	}
-
-	log.Printf("{\"severity\":\"INFO\",\"message\":\"Generated %d rides from schedule\",\"schedule_id\":\"%s\",\"ride_count\":%d}",
-		len(rides), schedule.ID, len(rides))
-
-	// Save rides to database
-	for _, ride := range rides {
+	starts := rideStartTimes(schedule, location)
+	for _, start := range starts {
+		ride := &models.CarpoolRide{CarpoolID: schedule.CarpoolID, StartTime: start, Participants: members}
 		if err := h.rideRepo.CreateCarpoolRide(ctx, ride); err != nil {
-			log.Printf("{\"severity\":\"ERROR\",\"message\":\"Failed to save ride to database\",\"ride_id\":\"%s\",\"error\":\"%v\"}",
-				ride.ID, err)
-			// Continue with other rides even if one fails
-			continue
+			return err
 		}
-		log.Printf("{\"severity\":\"INFO\",\"message\":\"Saved ride to database\",\"ride_id\":\"%s\",\"start_time\":\"%s\"}",
-			ride.ID, ride.StartTime.Format("2006-01-02 15:04:05"))
 	}
-
-	log.Printf("{\"severity\":\"INFO\",\"message\":\"Successfully generated and saved rides from schedule\",\"schedule_id\":\"%s\",\"total_rides\":%d}",
-		schedule.ID, len(rides))
-
+	log.Printf("{\"severity\":\"INFO\",\"message\":\"Generated rides from schedule\",\"schedule_id\":\"%s\",\"ride_count\":%d}", schedule.ID, len(starts))
 	return nil
 }
+
+func rideStartTimes(schedule *models.CarpoolSchedule, location *time.Location) []time.Time {
+	first := schedule.StartDate.In(location)
+	clock := schedule.StartTime.In(location)
+	at := func(day int) time.Time {
+		return time.Date(first.Year(), first.Month(), first.Day()+day, clock.Hour(), clock.Minute(), 0, 0, location)
+	}
+	if schedule.ScheduleType == "one_time" {
+		return []time.Time{at(0)}
+	}
+
+	last := first.AddDate(0, 3, 0)
+	if schedule.EndDate != nil {
+		last = schedule.EndDate.In(location)
+	}
+	endOfLast := time.Date(last.Year(), last.Month(), last.Day()+1, 0, 0, 0, 0, location)
+
+	var starts []time.Time
+	for day := 0; day <= maxGeneratedDays; day++ {
+		start := at(day)
+		if !start.Before(endOfLast) {
+			break
+		}
+		if schedule.ScheduleType == "weekly" && (schedule.DayOfWeek == nil || int(start.Weekday()) != *schedule.DayOfWeek) {
+			continue
+		}
+		starts = append(starts, start)
+	}
+	return starts
+}
+
+// maxGeneratedDays stops a far-off end date from creating endless rides.
+const maxGeneratedDays = 366

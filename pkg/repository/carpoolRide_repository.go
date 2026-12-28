@@ -33,6 +33,28 @@ func (r *CarPoolRideRepository) CreateCarpoolRide(ctx context.Context, ride *mod
 	log.Printf("{\"severity\":\"DEBUG\",\"message\":\"Creating carpool ride\",\"carpool_id\":\"%s\",\"start_time\":\"%s\",\"start_time_zero\":%v}",
 		ride.CarpoolID, ride.StartTime.Format(time.RFC3339), ride.StartTime.IsZero())
 
+	// A carpool has at most one ride at any given time. Lock the carpool so two
+	// requests cannot both find the slot empty.
+	if _, err := tx.ExecContext(ctx, "SELECT 1 FROM carpools WHERE id = $1 FOR UPDATE", ride.CarpoolID); err != nil {
+		return fmt.Errorf("failed to lock carpool: %w", err)
+	}
+	var existingID uuid.UUID
+	err = tx.QueryRowContext(ctx, "SELECT id FROM carpool_rides WHERE carpool_id = $1 AND start_time = $2 LIMIT 1", ride.CarpoolID, ride.StartTime).Scan(&existingID)
+	if err == nil {
+		tx.Rollback()
+		existing, err := r.GetCarpoolRide(ctx, existingID)
+		if err != nil {
+			return err
+		}
+		if existing != nil {
+			*ride = *existing
+		}
+		return nil
+	}
+	if err != sql.ErrNoRows {
+		return fmt.Errorf("failed to check for an existing ride: %w", err)
+	}
+
 	// Convert participants to JSON
 	participantsJSON, err := json.Marshal(ride.Participants)
 	if err != nil {
