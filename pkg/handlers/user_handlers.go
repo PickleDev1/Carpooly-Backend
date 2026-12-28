@@ -3,15 +3,15 @@ package handlers
 import (
 	"car-backend/pkg/models"
 	"car-backend/pkg/repository"
+	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
 	"time"
 
 	"car-backend/middleware"
-
-	"database/sql"
 
 	"github.com/clerk/clerk-sdk-go/v2"
 	"github.com/google/uuid"
@@ -97,166 +97,62 @@ func (h *UserHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		log.Printf("{\"severity\":\"INFO\",\"message\":\"User not found, creating new user\",\"clerk_id\":\"%s\",\"error\":%q}", claims.Subject, err.Error())
 
-		// Create new user if they don't exist
-		newUser := &models.User{
-			ID:          uuid.New(),
-			ClerkID:     claims.Subject,
-			DisplayName: sql.NullString{String: "", Valid: false},
-			City:        sql.NullString{String: "", Valid: false},
-			State:       sql.NullString{String: "", Valid: false},
-		}
-
-		// Set provided fields from the update request
-		if update.DisplayName != nil {
-			newUser.DisplayName = sql.NullString{String: *update.DisplayName, Valid: *update.DisplayName != ""}
-		}
-		if update.City != nil {
-			newUser.City = sql.NullString{String: *update.City, Valid: *update.City != ""}
-		}
-		if update.State != nil {
-			newUser.State = sql.NullString{String: *update.State, Valid: *update.State != ""}
-		}
-		if update.LocationSharingEnabled != nil {
-			newUser.LocationSharingEnabled = *update.LocationSharingEnabled
-		}
-		if update.HomeLatitude != nil {
-			newUser.HomeLatitude = *update.HomeLatitude
-		}
-		if update.HomeLongitude != nil {
-			newUser.HomeLongitude = *update.HomeLongitude
-		}
-
-		if err := h.userRepo.CreateUser(ctx, newUser); err != nil {
+		user, err := h.syncFromClerk(ctx, claims.Subject)
+		if err != nil {
 			log.Printf("{\"severity\":\"ERROR\",\"message\":\"Failed to create new user\",\"clerk_id\":\"%s\",\"error\":%q}", claims.Subject, err.Error())
 			http.Error(w, "Failed to create user profile", http.StatusInternalServerError)
 			return
 		}
-
-		userID = newUser.ID
-		log.Printf("{\"severity\":\"INFO\",\"message\":\"Created new user for profile update\",\"user_id\":\"%s\",\"clerk_id\":\"%s\"}", userID.String(), claims.Subject)
-	} else {
-		// User exists, update their profile
-		if err := h.userRepo.UpdateProfile(ctx, userID.String(), &update); err != nil {
-			log.Printf("{\"severity\":\"ERROR\",\"message\":\"Failed to update user profile\",\"error\":%q}", err.Error())
-			http.Error(w, "Failed to update profile", http.StatusInternalServerError)
-			return
-		}
+		userID = user.ID
+	}
+	if err := h.userRepo.UpdateProfile(ctx, userID.String(), &update); err != nil {
+		log.Printf("{\"severity\":\"ERROR\",\"message\":\"Failed to update user profile\",\"error\":%q}", err.Error())
+		http.Error(w, "Failed to update profile", http.StatusInternalServerError)
+		return
 	}
 
 	log.Printf("{\"severity\":\"INFO\",\"message\":\"User profile updated successfully\",\"user_id\":\"%s\"}", userID.String())
 	w.WriteHeader(http.StatusOK)
 }
 
-func (h *UserHandler) AuthenticateUser(w http.ResponseWriter, r *http.Request) {
-	// Get user info from Clerk authentication
-	userID := r.Header.Get("X-User-ID") // Or however you're getting the user ID
-	userEmail := r.Header.Get("X-User-Email")
-	userName := r.Header.Get("X-User-Name")
-
-	// Create user object
-	user := &models.User{
-		ID:          uuid.MustParse(userID),
-		Email:       userEmail,
-		Name:        userName,
-		DisplayName: sql.NullString{String: userName, Valid: userName != ""}, // Default display name to actual name
-		// City and State can be updated later by the user
-	}
-
-	// Try to create user if they don't exist
-	if err := h.userRepo.CreateUserIfNotExists(r.Context(), user); err != nil {
-		log.Printf("{\"severity\":\"ERROR\",\"message\":\"Failed to create/verify user: %v\"}", err)
-		http.Error(w, "Failed to process user authentication", http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(user)
-}
-
-// CreateProfile creates a new user profile
-func (h *UserHandler) CreateProfile(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	claims, ok := clerk.SessionClaimsFromContext(ctx)
-	if !ok {
-		log.Printf("No clerk claims found in context")
-		//http.Error(w, "Unauthorized - No claims found", http.StatusUnauthorized)
-		//return
-	}
-
-	var profile models.UpdateUserProfile
-	if err := json.NewDecoder(r.Body).Decode(&profile); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	authHeader := r.Header.Get("Authorization")
-	if authHeader == "" {
-		http.Error(w, "Missing Authorization header", http.StatusUnauthorized)
-		return
-	}
-
-	user := &models.User{
-		ID:          uuid.New(),
-		ClerkID:     claims.Subject,
-		DisplayName: sql.NullString{String: *profile.DisplayName, Valid: profile.DisplayName != nil && *profile.DisplayName != ""},
-		City:        sql.NullString{String: *profile.City, Valid: profile.City != nil && *profile.City != ""},
-		State:       sql.NullString{String: *profile.State, Valid: profile.State != nil && *profile.State != ""},
-	}
-
-	if err := h.userRepo.CreateUser(r.Context(), user); err != nil {
-		http.Error(w, "Failed to create profile", http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(user)
-}
-
+// CreateUser creates the caller's account, or refreshes its name and email.
+// Everything comes from Clerk; the request body is ignored.
 func (h *UserHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
-	// Log the incoming request method and URL
-	log.Printf("{\"severity\":\"INFO\",\"message\":\"Received CreateUser request\",\"method\":\"%s\",\"url\":\"%s\"}", r.Method, r.URL.String())
+	h.syncCaller(w, r, http.StatusCreated)
+}
 
-	// The account being created is always the caller's own
+// SyncUser refreshes the caller's name and email from Clerk.
+func (h *UserHandler) SyncUser(w http.ResponseWriter, r *http.Request) {
+	h.syncCaller(w, r, http.StatusOK)
+}
+
+func (h *UserHandler) syncCaller(w http.ResponseWriter, r *http.Request, status int) {
 	clerkID, ok := middleware.GetClerkIDFromContext(r.Context())
 	if !ok || clerkID == "" {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
-
-	ctx := r.Context()
-
-	var user models.CreateUserRequest
-	if err := json.NewDecoder(r.Body).Decode(&user); err != nil {
-		log.Printf("{\"severity\":\"ERROR\",\"message\":\"Invalid request body\",\"error\":%q}", err.Error())
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
+	user, err := h.syncFromClerk(r.Context(), clerkID)
+	if errors.Is(err, errNoVerifiedEmail) {
+		http.Error(w, "A verified email address is required", http.StatusForbidden)
 		return
 	}
-
-	userJSON, _ := json.Marshal(user)
-	log.Printf("{\"severity\":\"INFO\",\"message\":\"Decoded CreateUserRequest\",\"user\":%s}", string(userJSON))
-
-	// Create a new user model with additional fields (optional)
-	newUser := &models.User{
-		Email:       user.Email,
-		Name:        user.Name,
-		DisplayName: sql.NullString{String: user.DisplayName, Valid: user.DisplayName != ""},
-		City:        sql.NullString{String: user.City, Valid: user.City != ""},
-		State:       sql.NullString{String: user.State, Valid: user.State != ""},
-		ClerkID:     clerkID,
-	}
-
-	if err := h.userRepo.CreateUser(ctx, newUser); err != nil {
-		log.Printf("{\"severity\":\"ERROR\",\"message\":\"Failed to create user\",\"error\":%q}", err.Error())
+	if err != nil {
+		log.Printf("{\"severity\":\"ERROR\",\"message\":\"Failed to sync user\",\"clerk_id\":\"%s\",\"error\":%q}", clerkID, err.Error())
 		http.Error(w, "Failed to create user", http.StatusInternalServerError)
 		return
 	}
-
-	log.Printf("{\"severity\":\"INFO\",\"message\":\"User created successfully\",\"email\":\"%s\",\"clerk_id\":\"%s\"}", newUser.Email, newUser.ClerkID)
-
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(newUser)
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(user)
+}
+
+func (h *UserHandler) syncFromClerk(ctx context.Context, clerkID string) (*models.User, error) {
+	profile, err := LookupClerkUser(ctx, clerkID)
+	if err != nil {
+		return nil, err
+	}
+	return h.userRepo.SyncUser(ctx, profile)
 }
 
 func (h *UserHandler) GetCurrentUser(w http.ResponseWriter, r *http.Request) {
@@ -272,6 +168,10 @@ func (h *UserHandler) GetCurrentUser(w http.ResponseWriter, r *http.Request) {
 	user, err := h.userRepo.GetUserByClerkID(clerkID)
 	if err != nil {
 		log.Printf("{\"severity\":\"ERROR\",\"message\":\"Failed to get user\",\"error\":\"%v\"}", err)
+		if err.Error() == "user not found" {
+			http.Error(w, "User not found", http.StatusNotFound)
+			return
+		}
 		http.Error(w, "Failed to get user information", http.StatusInternalServerError)
 		return
 	}

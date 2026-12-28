@@ -1355,6 +1355,10 @@ func (r *MatchingRepository) FindCandidatesByPreferences(ctx context.Context, us
 		return nil, fmt.Errorf("error getting user preferences: %w", err)
 	}
 
+	if userPrefs == nil {
+		return nil, fmt.Errorf("matching preferences not set - cannot find matches")
+	}
+
 	log.Printf("{\"severity\":\"DEBUG\",\"message\":\"🔍 MATCHING: FindCandidatesByPreferences: Got user preferences\",\"user_id\":\"%s\",\"destination_lat\":\"%v\",\"destination_lng\":\"%v\"}",
 		userID, userPrefs.DestinationLatitude, userPrefs.DestinationLongitude)
 

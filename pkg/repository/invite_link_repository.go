@@ -99,7 +99,7 @@ func (r *InviteLinkRepository) GetInviteLinkByCode(ctx context.Context, inviteCo
 		SELECT 
 			il.id, il.carpool_id, il.invite_code, il.created_by, il.is_active,
 			il.expires_at, il.max_uses, il.current_uses, il.created_at, il.updated_at,
-			c.carpool_name, u.display_name as creator_name
+			c.carpool_name, COALESCE(NULLIF(u.display_name, ''), u.name) as creator_name
 		FROM invite_links il
 		JOIN carpools c ON il.carpool_id = c.id
 		JOIN users u ON il.created_by = u.id
@@ -217,7 +217,7 @@ func (r *InviteLinkRepository) GetInviteLinksByCarpool(ctx context.Context, carp
 		SELECT 
 			il.id, il.carpool_id, il.invite_code, il.created_by, il.is_active,
 			il.expires_at, il.max_uses, il.current_uses, il.created_at, il.updated_at,
-			c.carpool_name, u.display_name as creator_name
+			c.carpool_name, COALESCE(NULLIF(u.display_name, ''), u.name) as creator_name
 		FROM invite_links il
 		JOIN carpools c ON il.carpool_id = c.id
 		JOIN users u ON il.created_by = u.id

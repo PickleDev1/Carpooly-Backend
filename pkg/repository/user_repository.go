@@ -41,32 +41,36 @@ func (r *UserRepository) AddUserActivity(ctx context.Context, activity *models.U
 	return err
 }
 
-func (r *UserRepository) CreateUser(ctx context.Context, user *models.User) error {
-	// Generate a new UUID if ID is not provided
-	if user.ID == uuid.Nil {
-		user.ID = uuid.New()
+// SyncUser stores the name and email Clerk holds for an account, creating the
+// account if needed. The email must already be verified by Clerk. Details the
+// user entered in Carpooly, such as their home location, are never touched.
+func (r *UserRepository) SyncUser(ctx context.Context, user *models.User) (*models.User, error) {
+	result, err := r.db.ExecContext(ctx, `
+		UPDATE users
+		SET email = $2, name = $3, display_name = COALESCE(NULLIF(display_name, ''), $4), updated_at = NOW()
+		WHERE clerk_id = $1
+	`, user.ClerkID, user.Email, user.Name, user.DisplayName)
+	if err != nil {
+		return nil, fmt.Errorf("failed to update user: %w", err)
 	}
-
-	query := `
-        INSERT INTO users (id, email, name, display_name, city, state, clerk_id, location_sharing_enabled, home_latitude, home_longitude)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-        ON CONFLICT (email) DO UPDATE SET
-            name = EXCLUDED.name,
-            display_name = EXCLUDED.display_name,
-            city = EXCLUDED.city,
-            state = EXCLUDED.state,
-            clerk_id = EXCLUDED.clerk_id,
-            location_sharing_enabled = EXCLUDED.location_sharing_enabled,
-            home_latitude = EXCLUDED.home_latitude,
-            home_longitude = EXCLUDED.home_longitude,
-            updated_at = NOW()
-    `
-
-	_, err := r.db.ExecContext(ctx, query,
-		user.ID, user.Email, user.Name, user.DisplayName, user.City, user.State, user.ClerkID,
-		user.LocationSharingEnabled, user.HomeLatitude, user.HomeLongitude,
-	)
-	return err
+	if updated, err := result.RowsAffected(); err != nil {
+		return nil, err
+	} else if updated == 0 {
+		// The same person may return with a new Clerk ID, for example after
+		// deleting and recreating their login; their verified email links them.
+		_, err := r.db.ExecContext(ctx, `
+			INSERT INTO users (id, clerk_id, email, name, display_name, location_sharing_enabled, home_latitude, home_longitude)
+			VALUES ($1, $2, $3, $4, $5, false, 0, 0)
+			ON CONFLICT (email) DO UPDATE SET
+				clerk_id = EXCLUDED.clerk_id,
+				name = EXCLUDED.name,
+				updated_at = NOW()
+		`, uuid.New(), user.ClerkID, user.Email, user.Name, user.DisplayName)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create user: %w", err)
+		}
+	}
+	return r.GetUserByClerkID(user.ClerkID)
 }
 
 func (r *UserRepository) UpdateProfile(ctx context.Context, userID string, update *models.UpdateUserProfile) error {
@@ -144,48 +148,6 @@ func (r *UserRepository) GetByID(ctx context.Context, id string) (*models.User, 
 		return nil, err
 	}
 	return &user, nil
-}
-
-func (r *UserRepository) CreateUserIfNotExists(ctx context.Context, user *models.User) error {
-	// Check if user exists
-	var exists bool
-	err := r.db.QueryRowContext(ctx,
-		"SELECT EXISTS(SELECT 1 FROM users WHERE email = $1)",
-		user.Email,
-	).Scan(&exists)
-
-	if err != nil {
-		return fmt.Errorf("failed to check user existence: %v", err)
-	}
-
-	if exists {
-		// User already exists, no need to create
-		return nil
-	}
-
-	query := `
-        INSERT INTO users (
-            id, email, name, display_name, city, state, location_sharing_enabled, home_latitude, home_longitude
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-        RETURNING created_at, updated_at`
-
-	err = r.db.QueryRowContext(ctx, query,
-		user.ID,
-		user.Email,
-		user.Name,
-		user.DisplayName,
-		user.City,
-		user.State,
-		user.LocationSharingEnabled,
-		user.HomeLatitude,
-		user.HomeLongitude,
-	).Scan(&user.CreatedAt, &user.UpdatedAt)
-
-	if err != nil {
-		return fmt.Errorf("failed to create user: %v", err)
-	}
-
-	return nil
 }
 
 func (r *UserRepository) GetUserIDByClerkID(ctx context.Context, clerkID string) (uuid.UUID, error) {

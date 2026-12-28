@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"car-backend/pkg/handlers"
+	"car-backend/pkg/models"
 	"car-backend/pkg/repository"
 	"car-backend/pkg/services"
 
@@ -49,6 +51,13 @@ func newTestServer(t *testing.T) *httptest.Server {
 			}
 			next.ServeHTTP(w, r)
 		})
+	}
+
+	// Stand-in for Clerk's user API
+	originalLookup := handlers.LookupClerkUser
+	t.Cleanup(func() { handlers.LookupClerkUser = originalLookup })
+	handlers.LookupClerkUser = func(_ context.Context, id string) (*models.User, error) {
+		return &models.User{ClerkID: id, Email: strings.ToLower(id) + "@example.com", Name: "Test Person", DisplayName: sql.NullString{String: "Test", Valid: true}}, nil
 	}
 
 	users := repository.NewUserRepository(db)
@@ -123,6 +132,25 @@ func TestUserJourneyAndAccessControl(t *testing.T) {
 		call(u, "GET", "/api/users/"+u, nil, 200)
 	}
 
+	// Signing up again keeps the saved home, and nobody can claim another email
+	call(stranger, "POST", "/api/users", map[string]any{"clerk_id": owner, "email": email(owner), "name": "Attacker"}, 201)
+	call("", "POST", "/webhook", map[string]any{"type": "user.created", "data": map[string]any{"id": stranger, "email_addresses": []map[string]any{{"email_address": email(owner)}}}}, 200)
+	call(owner, "POST", "/api/users", nil, 201)
+	call(owner, "PUT", "/api/users/"+owner, nil, 200)
+	var profile struct {
+		ClerkID string  `json:"clerk_id"`
+		Email   string  `json:"email"`
+		HomeLat float64 `json:"home_latitude"`
+	}
+	json.Unmarshal(call(owner, "GET", "/api/users/"+owner, nil, 200), &profile)
+	if profile.ClerkID != owner || profile.Email != email(owner) || profile.HomeLat == 0 {
+		t.Errorf("owner's account changed: %+v", profile)
+	}
+	json.Unmarshal(call(stranger, "GET", "/api/users/"+stranger, nil, 200), &profile)
+	if profile.Email != email(stranger) {
+		t.Errorf("stranger claimed %s", profile.Email)
+	}
+
 	// Create a carpool with a daily schedule, which generates rides
 	pool := id(call(owner, "POST", "/api/carpools", map[string]any{"carpool_name": "School", "available_seats": 4, "recurring_option": "DAILY", "destination_address": "6 MetroTech"}, 200))
 	start := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 1)
@@ -140,6 +168,15 @@ func TestUserJourneyAndAccessControl(t *testing.T) {
 	raw := call(owner, "GET", "/api/carpools/"+pool+"/rides", nil, 200)
 	if err := json.Unmarshal(raw, &rides); err != nil || len(rides) == 0 {
 		t.Fatalf("expected generated rides, got %s", raw)
+	}
+	if len(rides) != 4 {
+		t.Errorf("got %d rides for a 4-day schedule", len(rides))
+	}
+	// Creating a ride that already exists returns it instead of adding a duplicate
+	call(owner, "POST", "/api/carpools/"+pool+"/rides", map[string]any{"start_time": start.Add(15 * time.Hour)}, 201)
+	json.Unmarshal(call(owner, "GET", "/api/carpools/"+pool+"/rides", nil, 200), &rides)
+	if len(rides) != 4 {
+		t.Errorf("got %d rides after repeating one", len(rides))
 	}
 	ride := rides[0].ID
 	ownerID := id(call(owner, "GET", "/api/users/"+owner, nil, 200))
@@ -202,4 +239,5 @@ func TestUserJourneyAndAccessControl(t *testing.T) {
 	call(owner, "GET", "/api/rides/next", nil, 200)
 	call(owner, "GET", "/api/rides/completed", nil, 200)
 	call(owner, "GET", "/api/activity", nil, 200)
+	call(owner, "POST", "/api/matching/find-matches", map[string]any{}, 200) // no preferences yet
 }

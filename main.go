@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"time"
+	_ "time/tzdata" // the container may not ship time zone data
 
 	"car-backend/middleware"
 
@@ -194,7 +195,6 @@ func setupRouter(db *sql.DB, access *handlers.AccessControl, userHandler *handle
 
 	protected.HandleFunc("/users", userHandler.CreateUser).Methods("POST")
 
-	protected.HandleFunc("/profile", userHandler.CreateProfile).Methods("POST")
 	protected.HandleFunc("/profile", userHandler.GetProfile).Methods("GET")
 	protected.HandleFunc("/profile", userHandler.UpdateProfile).Methods("PUT")
 
@@ -255,6 +255,7 @@ func setupRouter(db *sql.DB, access *handlers.AccessControl, userHandler *handle
 	protected.HandleFunc("/location/latest/{rideID}", access.RideMember(locationHandler.GetAllLatestLocations)).Methods("GET")
 
 	protected.HandleFunc("/users/{id}", access.Self(userHandler.GetUserByID)).Methods("GET")
+	protected.HandleFunc("/users/{id}", access.Self(userHandler.SyncUser)).Methods("PUT")
 	protected.HandleFunc("/users/{id}", access.Self(userHandler.DeleteUser)).Methods("DELETE")
 
 	protected.HandleFunc("/activity", userHandler.GetUserActivities).Methods("GET")
