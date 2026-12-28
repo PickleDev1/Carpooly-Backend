@@ -6,3 +6,5 @@
 tmp/
 logs/
 test/ 
+.gcloud_config/
+.git

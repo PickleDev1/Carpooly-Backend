@@ -34,3 +34,5 @@ go.sum
 /car-backend
 /main
 /test-build*
+
+.gcloud_config/

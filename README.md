@@ -55,5 +55,9 @@ joining, and checks that outsiders are refused at each step.
 
 ## Deploy
 
-`btpd-dev.sh` builds the container and deploys the development service to Cloud
-Run. Secrets come from Google Secret Manager; the script lists the names it needs.
+- `deploy-prod.sh` builds the current commit and updates the live Cloud Run service.
+  It leaves the service's settings and secrets alone, and prints an undo command.
+- `btpd-dev.sh` deploys the development service. Its keys come from Google Secret
+  Manager; the script lists the names it needs.
+
+Both need Docker and a signed-in `gcloud`.
