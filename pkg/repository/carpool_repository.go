@@ -374,7 +374,7 @@ func (r *CarPoolRepository) AddUserToFutureRides(ctx context.Context, carpoolID,
 		log.Printf("{\"severity\":\"ERROR\",\"message\":\"Failed to get user details\",\"user_id\":\"%s\",\"error\":\"%v\"}", userID, err)
 		return err
 	}
-	log.Printf("{\"severity\":\"DEBUG\",\"message\":\"Retrieved user details\",\"user_id\":\"%s\",\"email\":\"%s\",\"name\":\"%s\"}", user.ID, user.Email, user.DisplayName)
+	log.Printf("{\"severity\":\"DEBUG\",\"message\":\"Retrieved user details\",\"user_id\":\"%s\",\"email\":\"%s\",\"name\":\"%s\"}", user.ID, user.Email, user.DisplayName.String)
 
 	// Get all rides (past and future)
 	rows, err := r.db.QueryContext(ctx, `SELECT id, participants, start_time FROM carpool_rides WHERE carpool_id = $1 ORDER BY start_time ASC`, carpoolID)
@@ -492,4 +492,16 @@ func (r *CarPoolRepository) IsUserMemberOfCarpool(ctx context.Context, carpoolID
 		return false, err
 	}
 	return isMember, nil
+}
+
+// HasAcceptedInvite checks if a user has accepted an email invite to a carpool
+func (r *CarPoolRepository) HasAcceptedInvite(ctx context.Context, carpoolID, userID uuid.UUID) (bool, error) {
+	var accepted bool
+	err := r.db.QueryRowContext(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM invites i
+			JOIN users u ON u.email = i.to_user_email
+			WHERE i.carpool_id = $1 AND u.id = $2 AND i.status = $3
+		)`, carpoolID, userID, models.InviteStatusAccepted).Scan(&accepted)
+	return accepted, err
 }

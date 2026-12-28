@@ -1,5 +1,5 @@
 -- Create match_requests table for carpool request system
-CREATE TABLE match_requests (
+CREATE TABLE IF NOT EXISTS match_requests (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     from_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     to_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -15,16 +15,16 @@ CREATE TABLE match_requests (
 );
 
 -- Create indexes for performance
-CREATE INDEX idx_match_requests_from_user ON match_requests(from_user_id);
-CREATE INDEX idx_match_requests_to_user ON match_requests(to_user_id);
-CREATE INDEX idx_match_requests_status ON match_requests(status);
-CREATE INDEX idx_match_requests_expires_at ON match_requests(expires_at);
-CREATE INDEX idx_match_requests_potential_match ON match_requests(potential_match_id);
+CREATE INDEX IF NOT EXISTS idx_match_requests_from_user ON match_requests(from_user_id);
+CREATE INDEX IF NOT EXISTS idx_match_requests_to_user ON match_requests(to_user_id);
+CREATE INDEX IF NOT EXISTS idx_match_requests_status ON match_requests(status);
+CREATE INDEX IF NOT EXISTS idx_match_requests_expires_at ON match_requests(expires_at);
+CREATE INDEX IF NOT EXISTS idx_match_requests_potential_match ON match_requests(potential_match_id);
 
 -- Composite indexes for common queries
-CREATE INDEX idx_match_requests_to_user_status ON match_requests(to_user_id, status);
-CREATE INDEX idx_match_requests_from_user_status ON match_requests(from_user_id, status);
-CREATE INDEX idx_match_requests_expires_status ON match_requests(expires_at, status);
+CREATE INDEX IF NOT EXISTS idx_match_requests_to_user_status ON match_requests(to_user_id, status);
+CREATE INDEX IF NOT EXISTS idx_match_requests_from_user_status ON match_requests(from_user_id, status);
+CREATE INDEX IF NOT EXISTS idx_match_requests_expires_status ON match_requests(expires_at, status);
 
 -- Add comments for documentation
 COMMENT ON TABLE match_requests IS 'Stores carpool requests between users based on potential matches';

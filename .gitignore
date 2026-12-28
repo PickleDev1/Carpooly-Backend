@@ -28,4 +28,11 @@ go.sum
 /dist/
 
 # Test files
-*.test 
+*.test
+
+# Compiled server binaries
+/car-backend
+/main
+/test-build*
+
+.gcloud_config/

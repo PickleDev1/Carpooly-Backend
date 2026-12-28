@@ -36,7 +36,6 @@ func WebhookAuthMiddleware(next http.Handler) http.Handler {
 
 		// Check webhook secret header
 		receivedSecret := r.Header.Get("X-Webhook-Secret")
-		log.Printf(`{"severity":"DEBUG","message":"Webhook authentication","receivedSecret":"%s"}`, receivedSecret)
 
 		if receivedSecret == "" {
 			log.Printf("{\"severity\":\"ERROR\",\"message\":\"No X-Webhook-Secret header provided\"}")
